@@ -18,7 +18,7 @@ CLIENT_ID_FOR_THIS_RUN = 1  # Change this to match your client ID in Supabase
 # ========================================
 # DATA SOURCE
 # ========================================
-CSV_FILE_PATH = "apollo-contacts-export (2).csv"  # Update with your new CSV file
+CSV_FILE_PATH = "apollo-contacts-export (4).csv"  # Update with your new CSV file
 
 # ========================================
 # EMAIL SIGNATURE TEMPLATE

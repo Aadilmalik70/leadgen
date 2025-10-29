@@ -23,7 +23,7 @@ from typing import Dict, List, Optional
 
 # Configuration
 CLIENT_ID_FOR_THIS_RUN = 1  # Change this to process leads for different clients
-CSV_FILE_PATH = "apollo-contacts-export (2).csv"  # Update with your CSV file path
+CSV_FILE_PATH = "apollo-contacts-export (4).csv"  # Update with your CSV file path
 BATCH_SIZE = 5  # Number of leads to process concurrently
 
 

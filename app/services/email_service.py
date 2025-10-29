@@ -8,7 +8,7 @@ from datetime import datetime
 from supabase import Client
 from langchain_openai import ChatOpenAI
 
-from app.models.email import Email, EmailStats, EmailRegenerationResponse
+from app.models.email import Email, EmailStats, EmailRegenerationResponse, EmailWithNestedLead, LeadSummary
 from app.services.lead_service import LeadService
 
 
@@ -27,7 +27,7 @@ class EmailService:
         limit: int = 100,
         status: Optional[str] = None,
         lead_id: Optional[int] = None
-    ) -> List[Email]:
+    ) -> List[EmailWithNestedLead]:
         """
         Get emails with pagination and filtering
 
@@ -39,9 +39,10 @@ class EmailService:
             lead_id: Filter by lead ID
 
         Returns:
-            List of emails
+            List of emails with nested lead data
         """
-        query = self.db.table('emails').select('*').eq('client_id', client_id)
+        # Fetch emails
+        query = self.db.table('sent_emails').select('*').eq('client_id', client_id)
 
         if status:
             query = query.eq('email_status', status)
@@ -51,9 +52,21 @@ class EmailService:
 
         result = query.range(skip, skip + limit - 1).order('created_at', desc=True).execute()
 
-        return [Email(**email) for email in result.data]
+        # Fetch associated leads for all emails
+        email_list = []
+        for email_data in result.data:
+            lead_result = self.db.table('leads').select('name, email, company_name, role').eq('id', email_data['lead_id']).execute()
 
-    async def get_email(self, email_id: int, client_id: int) -> Email:
+            lead_summary = None
+            if lead_result.data:
+                lead_summary = LeadSummary(**lead_result.data[0])
+
+            email_with_lead = EmailWithNestedLead(**email_data, leads=lead_summary)
+            email_list.append(email_with_lead)
+
+        return email_list
+
+    async def get_email(self, email_id: int, client_id: int) -> EmailWithNestedLead:
         """
         Get single email by ID
 
@@ -62,17 +75,27 @@ class EmailService:
             client_id: Client ID for validation
 
         Returns:
-            Email object
+            Email object with nested lead data
 
         Raises:
             ValueError: If email not found
         """
-        result = self.db.table('emails').select('*').eq('id', email_id).eq('client_id', client_id).execute()
+        # Fetch email
+        result = self.db.table('sent_emails').select('*').eq('id', email_id).eq('client_id', client_id).execute()
 
         if not result.data:
             raise ValueError(f"Email {email_id} not found")
 
-        return Email(**result.data[0])
+        email_data = result.data[0]
+
+        # Fetch associated lead
+        lead_result = self.db.table('leads').select('name, email, company_name, role').eq('id', email_data['lead_id']).execute()
+
+        lead_summary = None
+        if lead_result.data:
+            lead_summary = LeadSummary(**lead_result.data[0])
+
+        return EmailWithNestedLead(**email_data, leads=lead_summary)
 
     async def regenerate_email(
         self,
@@ -95,7 +118,7 @@ class EmailService:
             ValueError: If email or lead not found
         """
         # Get existing email
-        email_result = self.db.table('emails').select('*').eq('id', email_id).eq('client_id', client_id).execute()
+        email_result = self.db.table('sent_emails').select('*').eq('id', email_id).eq('client_id', client_id).execute()
 
         if not email_result.data:
             raise ValueError(f"Email {email_id} not found")
@@ -130,7 +153,7 @@ class EmailService:
         if new_subject:
             update_data['subject'] = new_subject
 
-        self.db.table('emails').update(update_data).eq('id', email_id).execute()
+        self.db.table('sent_emails').update(update_data).eq('id', email_id).execute()
 
         return EmailRegenerationResponse(
             email_id=email_id,
@@ -151,7 +174,7 @@ class EmailService:
             EmailStats object with counts and metrics
         """
         # Get all emails for client
-        all_emails = self.db.table('emails').select('email_status, reply_received_at').eq('client_id', client_id).execute()
+        all_emails = self.db.table('sent_emails').select('email_status, reply_received_at').eq('client_id', client_id).execute()
 
         total = len(all_emails.data)
         pending = sum(1 for e in all_emails.data if e.get('email_status') == 'pending')
@@ -202,7 +225,7 @@ class EmailService:
         if new_status == 'sent':
             update_data['email_sent_at'] = datetime.utcnow().isoformat()
 
-        result = self.db.table('emails').update(update_data).eq('id', email_id).eq('client_id', client_id).execute()
+        result = self.db.table('sent_emails').update(update_data).eq('id', email_id).eq('client_id', client_id).execute()
 
         if not result.data:
             raise ValueError(f"Email {email_id} not found")
@@ -220,6 +243,6 @@ class EmailService:
         Returns:
             True if deleted successfully
         """
-        result = self.db.table('emails').delete().eq('id', email_id).eq('client_id', client_id).execute()
+        result = self.db.table('sent_emails').delete().eq('id', email_id).eq('client_id', client_id).execute()
 
         return len(result.data) > 0

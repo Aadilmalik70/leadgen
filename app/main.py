@@ -6,7 +6,7 @@ Main application entry point
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import health, leads, emails
+from app.api.v1 import health, leads, emails, automation
 
 # Create FastAPI app
 app = FastAPI(
@@ -30,6 +30,7 @@ app.add_middleware(
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(leads.router, prefix="/api/v1")
 app.include_router(emails.router, prefix="/api/v1")
+app.include_router(automation.router, prefix="/api/v1")
 
 # Root endpoint
 @app.get("/")

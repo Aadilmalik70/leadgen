@@ -49,10 +49,29 @@ class Email(EmailBase):
 
 
 class EmailWithLead(Email):
-    """Email model with associated lead information"""
+    """Email model with associated lead information (flat structure)"""
     lead_name: Optional[str] = None
     lead_email: Optional[str] = None
     company_name: Optional[str] = None
+
+
+class LeadSummary(BaseModel):
+    """Summary of lead information for nested email responses"""
+    name: Optional[str] = None
+    email: Optional[str] = None
+    company_name: str
+    role: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class EmailWithNestedLead(Email):
+    """Email model with nested lead object"""
+    leads: Optional[LeadSummary] = None
+
+    class Config:
+        from_attributes = True
 
 
 class EmailStats(BaseModel):
@@ -78,25 +97,22 @@ class EmailGenerationResponse(BaseModel):
 class SendEmailsRequest(BaseModel):
     """Request model for sending emails"""
     client_id: int = Field(..., description="Client ID")
-    max_batch: int = Field(default=10, ge=1, le=50, description="Maximum emails to send")
+    batch_size: int = Field(default=10, ge=1, le=50, description="Maximum emails to send")
     delay_seconds: int = Field(default=60, ge=1, le=300, description="Delay between emails in seconds")
+    run_in_background: bool = Field(default=False, description="Run as background task")
 
 
 class CheckRepliesRequest(BaseModel):
     """Request model for checking replies"""
     client_id: int = Field(..., description="Client ID")
+    since_days: int = Field(default=7, ge=1, le=30, description="Check replies from last N days")
 
 
 class SendFollowupsRequest(BaseModel):
     """Request model for sending follow-ups"""
     client_id: int = Field(..., description="Client ID")
-    days: int = Field(default=3, ge=1, le=30, description="Days after original send to follow up")
-    delay_seconds: int = Field(default=60, ge=1, le=300, description="Delay between emails in seconds")
-
-
-class AutomationCycleRequest(BaseModel):
-    """Request model for running full automation cycle"""
-    client_id: int = Field(..., description="Client ID")
+    days_since_sent: int = Field(default=3, ge=1, le=30, description="Days after original send to follow up")
+    batch_size: int = Field(default=10, ge=1, le=50, description="Maximum follow-ups to send")
 
 
 class EmailRegenerationResponse(BaseModel):

@@ -1,15 +1,15 @@
 """
 Email Automation Agent
-Sends personalized emails via Zoho, tracks replies, and sends follow-ups.
+Sends personalized emails via Zeptomail, tracks replies, and sends follow-ups.
 """
 
 import os
 import time
 import smtplib
+import ssl
 import imaplib
 import email
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -24,7 +24,7 @@ class EmailAutomation:
     """Automated email sending and follow-up system."""
 
     def __init__(self):
-        """Initialize email automation with Zoho credentials."""
+        """Initialize email automation with Zeptomail credentials."""
         load_dotenv()
 
         # Supabase
@@ -33,18 +33,21 @@ class EmailAutomation:
             os.getenv("SUPABASE_SERVICE_KEY")
         )
 
-        # Zoho Email Credentials (India servers)
-        self.smtp_server = "smtp.zoho.in"  # Changed for India
+        # Zeptomail SMTP Credentials
+        self.smtp_server = "smtp.zeptomail.in"
         self.smtp_port = 587
-        self.imap_server = "imap.zoho.in"  # Changed for India
-        self.imap_port = 993
+        self.smtp_username = "emailapikey"
+        self.smtp_password = os.getenv("ZEPTOMAIL_PASSWORD", "PHtE6r0KR7jtgm8v8RQD5fXtEMKiNYws/etgLQEUt9oXX/ZVF01Qo499wz6yqh94B6QRHf+dnIg9uO/PtOLQcWbvMm1JX2qyqK3sx/VYSPOZsbq6x00etlkbckHUU4PmdN9v3CDVv9vTNA==")
 
-        self.email_address = os.getenv("ZOHO_EMAIL")
-        self.email_password = os.getenv("ZOHO_PASSWORD")
-        self.from_name = os.getenv("FROM_NAME", "Your Name")
+        # Email addresses
+        self.from_email = os.getenv("FROM_EMAIL", "outreach@serpstrategists.com")
+        self.from_name = os.getenv("FROM_NAME", "SERP Strategists")
 
-        if not all([self.email_address, self.email_password]):
-            raise ValueError("Missing Zoho email credentials in .env file")
+        # IMAP for reply checking (if using Zoho for receiving)
+        self.imap_server = os.getenv("IMAP_SERVER", "imap.zoho.in")
+        self.imap_port = int(os.getenv("IMAP_PORT", "993"))
+        self.imap_email = os.getenv("IMAP_EMAIL", self.from_email)
+        self.imap_password = os.getenv("IMAP_PASSWORD", "")
 
     def fetch_pending_emails(self, client_id: int) -> List[Dict]:
         """
@@ -83,7 +86,7 @@ class EmailAutomation:
 
     def send_email(self, to_email: str, to_name: str, subject: str, body: str) -> Optional[str]:
         """
-        Send email via Zoho SMTP.
+        Send email via Zeptomail SMTP.
 
         Args:
             to_email: Recipient email address
@@ -95,20 +98,29 @@ class EmailAutomation:
             Message-ID if successful, None if failed
         """
         try:
-            # Create message
-            msg = MIMEMultipart('alternative')
-            msg['From'] = formataddr((self.from_name, self.email_address))
-            msg['To'] = formataddr((to_name, to_email))
+            # Create message using EmailMessage
+            msg = EmailMessage()
             msg['Subject'] = subject
+            msg['From'] = formataddr((self.from_name, self.from_email))
+            msg['To'] = formataddr((to_name, to_email))
+            msg.set_content(body)
 
-            # Add body
-            msg.attach(MIMEText(body, 'plain'))
-
-            # Connect to SMTP server
-            with smtplib.SMTP(self.smtp_server, self.smtp_port) as server:
-                server.starttls()
-                server.login(self.email_address, self.email_password)
-                server.send_message(msg)
+            # Send via Zeptomail SMTP
+            if self.smtp_port == 465:
+                # Use SSL
+                context = ssl.create_default_context()
+                with smtplib.SMTP_SSL(self.smtp_server, self.smtp_port, context=context) as server:
+                    server.login(self.smtp_username, self.smtp_password)
+                    server.send_message(msg)
+            elif self.smtp_port == 587:
+                # Use STARTTLS
+                with smtplib.SMTP(self.smtp_server, self.smtp_port) as server:
+                    server.starttls()
+                    server.login(self.smtp_username, self.smtp_password)
+                    server.send_message(msg)
+            else:
+                print(f"  ❌ Invalid port {self.smtp_port}. Use 465 or 587.")
+                return None
 
             # Extract Message-ID
             message_id = msg.get('Message-ID', f"<{int(time.time())}@{self.smtp_server}>")
@@ -142,7 +154,7 @@ class EmailAutomation:
             'id', sent_email_id
         ).execute()
 
-    def send_pending_emails(self, client_id: int, delay_seconds: int = 60, max_batch: int = 10):
+    def send_pending_emails(self, client_id: int, delay_seconds: int =5 , max_batch: int = 120):
         """
         Send pending emails for a client with rate limiting.
 
@@ -192,9 +204,9 @@ class EmailAutomation:
                 )
 
             # Delay between sends
-            if idx < len(emails):
-                print(f"  ⏳ Waiting {delay_seconds}s before next email...")
-                time.sleep(delay_seconds)
+            # if idx < len(emails):
+            #     print(f"  ⏳ Waiting {delay_seconds}s before next email...")
+            #     time.sleep(delay_seconds)
 
         print("\n" + "="*60)
         print("✅ EMAIL SENDING COMPLETE")
@@ -211,10 +223,14 @@ class EmailAutomation:
         print("📬 CHECKING FOR REPLIES")
         print("="*60 + "\n")
 
+        if not self.imap_password:
+            print("⚠️  IMAP credentials not configured. Skipping reply check.")
+            return
+
         try:
             # Connect to IMAP
             mail = imaplib.IMAP4_SSL(self.imap_server, self.imap_port)
-            mail.login(self.email_address, self.email_password)
+            mail.login(self.imap_email, self.imap_password)
             mail.select('INBOX')
 
             # Get sent emails with message IDs

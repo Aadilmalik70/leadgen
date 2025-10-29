@@ -9,7 +9,7 @@ from langchain_openai import ChatOpenAI
 
 from app.dependencies import get_supabase_client, get_llm_client
 from app.services.email_service import EmailService
-from app.models.email import Email, EmailStats, EmailRegenerationResponse
+from app.models.email import Email, EmailStats, EmailRegenerationResponse, EmailWithNestedLead
 
 router = APIRouter(prefix="/emails", tags=["emails"])
 
@@ -22,7 +22,7 @@ def get_email_service(
     return EmailService(db, llm)
 
 
-@router.get("", response_model=List[Email])
+@router.get("", response_model=List[EmailWithNestedLead])
 async def list_emails(
     client_id: int,
     skip: int = Query(0, ge=0),
@@ -60,7 +60,7 @@ async def get_email_stats(
     return stats
 
 
-@router.get("/{email_id}", response_model=Email)
+@router.get("/{email_id}", response_model=EmailWithNestedLead)
 async def get_email(
     email_id: int,
     client_id: int,
