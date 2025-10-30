@@ -34,13 +34,19 @@ class EmailAutomation:
         )
 
         # Zeptomail SMTP Credentials
-        self.smtp_server = "smtp.zeptomail.in"
+        # self.smtp_server = "smtp.zeptomail.in"
+        # self.smtp_port = 587
+        # self.smtp_username = "emailapikey"
+        # self.smtp_password = os.getenv("ZEPTOMAIL_PASSWORD", "PHtE6r0KR7jtgm8v8RQD5fXtEMKiNYws/etgLQEUt9oXX/ZVF01Qo499wz6yqh94B6QRHf+dnIg9uO/PtOLQcWbvMm1JX2qyqK3sx/VYSPOZsbq6x00etlkbckHUU4PmdN9v3CDVv9vTNA==")
+
+# Brevo SMTP credentials
+        self.smtp_server = "smtp-relay.brevo.com"
         self.smtp_port = 587
-        self.smtp_username = "emailapikey"
-        self.smtp_password = os.getenv("ZEPTOMAIL_PASSWORD", "PHtE6r0KR7jtgm8v8RQD5fXtEMKiNYws/etgLQEUt9oXX/ZVF01Qo499wz6yqh94B6QRHf+dnIg9uO/PtOLQcWbvMm1JX2qyqK3sx/VYSPOZsbq6x00etlkbckHUU4PmdN9v3CDVv9vTNA==")
+        self.smtp_username = "9a5e0f001@smtp-brevo.com"  # Literal string, required by Brevo
+        self.smtp_password = os.getenv("BREVO_API_KEY")  # Store your Brevo API key in .env
 
         # Email addresses
-        self.from_email = os.getenv("FROM_EMAIL", "outreach@serpstrategists.com")
+        self.from_email = os.getenv("FROM_EMAIL", "aadil@serpstrategists.com")
         self.from_name = os.getenv("FROM_NAME", "SERP Strategists")
 
         # IMAP for reply checking (if using Zoho for receiving)

@@ -4,18 +4,19 @@ Test Email Sender - Send a sample email to your personal account
 
 import os
 import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+import ssl
+from email.message import EmailMessage
 from email.utils import formataddr
 from dotenv import load_dotenv
 from supabase import create_client
+import uuid
 
 load_dotenv()
 
 # ========================================
 # CONFIGURATION - UPDATE THESE
 # ========================================
-TEST_EMAIL = "aadilmalik96672@gmail.com"  # Your personal Gmail for testing
+TEST_EMAIL = "khananwar305@gmail.com"  # Your personal Gmail for testing
 YOUR_NAME = "Aadil"
 FROM_NAME = "Aadil from SERP Strategists"
 # ========================================
@@ -26,10 +27,17 @@ supabase = create_client(
 )
 
 # Zoho credentials (India servers)
-smtp_server = "smtp.zoho.in"  # Changed for India
-smtp_port = 587
-email_address = os.getenv("ZOHO_EMAIL")
+# smtp_server = "smtp.zoho.in"  # Changed for India
+# smtp_port = 587
+email_address = os.getenv("FROM_EMAIL", "aadil@serpstrategists.com")
 email_password = os.getenv("ZOHO_PASSWORD")
+# from_email = os.getenv("FROM_EMAIL", "aadil@serpstrategists.com")
+# from_name = os.getenv("FROM_NAME", "SERP Strategists")
+
+smtp_server = "smtp-relay.brevo.com"
+smtp_port = 587
+smtp_username = "9a5e0f001@smtp-brevo.com"  # Literal string, required by Brevo
+smtp_password = os.getenv("BREVO_API_KEY")
 
 if not email_address or not email_password:
     print("❌ Error: Missing ZOHO_EMAIL or ZOHO_PASSWORD in .env file")
@@ -42,88 +50,86 @@ print("\n" + "="*60)
 print("TEST EMAIL SENDER")
 print("="*60 + "\n")
 
-# Get one good email from database
-response = supabase.table("sent_emails").select(
-    "id, subject, body, leads!inner(name, company_name)"
-).limit(1).execute()
-
-if not response.data:
-    print("❌ No emails found in database")
-    exit(1)
-
-email_data = response.data[0]
-
-print(f"📧 Sending test email to: {TEST_EMAIL}")
-print(f"📄 Using template from: {email_data['leads']['name']} at {email_data['leads']['company_name']}")
-print(f"📝 Subject: {email_data['subject']}\n")
-
 # Customize the email for testing
-test_subject = f"[TEST] {email_data['subject']}"
-test_body = f"""🧪 THIS IS A TEST EMAIL - Testing your email automation system
+test_subject = f"Testing Brevo Delivery"
+test_body = f"""Hi {YOUR_NAME},
 
----
+This is just a quick test to confirm that our Brevo setup is working correctly.
+If you received this message in your inbox — success!
 
-This is what your actual emails will look like:
-
-{email_data['body']}
-
----
-
-✅ If you received this email, your Zoho configuration is working correctly!
-
-Next steps:
-1. Check if this email landed in your inbox (not spam)
-2. Verify the formatting looks good
-3. If everything looks good, you're ready to send real emails!
-
-Testing from: {email_address}
-Testing to: {TEST_EMAIL}
+Best,
+Aadil
+SERP Strategists
 """
 
-try:
-    # Create message
-    msg = MIMEMultipart('alternative')
-    msg['From'] = formataddr((FROM_NAME, email_address))
-    msg['To'] = TEST_EMAIL
-    msg['Subject'] = test_subject
+def send_test_email(
+    smtp_server,
+    smtp_port,
+    smtp_username,
+    smtp_password,
+    from_name,
+    from_email,
+    to_name,
+    to_email,
+    subject,
+    body
+):
+    msg = EmailMessage()
+    msg['Subject'] = subject
+    msg['From'] = formataddr((from_name, from_email))
+    msg['To'] = formataddr((to_name, to_email))
+    msg.set_content(body)
 
-    # Add body
-    msg.attach(MIMEText(test_body, 'plain'))
+    # Set Message-ID header before sending
+    message_id = f"<{uuid.uuid4()}@{smtp_server}>"
+    msg['Message-ID'] = message_id
 
-    # Connect and send
-    print("🔄 Connecting to Zoho SMTP...")
-    with smtplib.SMTP(smtp_server, smtp_port) as server:
-        server.starttls()
-        print("🔑 Authenticating...")
-        server.login(email_address, email_password)
-        print("📤 Sending email...")
-        server.send_message(msg)
+    try:
+        if smtp_port == 465:
+            context = ssl.create_default_context()
+            with smtplib.SMTP_SSL(smtp_server, smtp_port, context=context) as server:
+                server.login(smtp_username, smtp_password)
+                server.send_message(msg)
+        elif smtp_port == 587:
+            with smtplib.SMTP(smtp_server, smtp_port) as server:
+                server.starttls()
+                server.login(smtp_username, smtp_password)
+                server.send_message(msg)
+        else:
+            print(f"  ❌ Invalid port {smtp_port}. Use 465 or 587.")
+            return None
+    except smtplib.SMTPAuthenticationError:
+        print("\n❌ AUTHENTICATION FAILED")
+        print("\nCommon issues:")
+        print("  1. Wrong password - Use Zoho App Password, not regular password")
+        print("  2. SMTP not enabled in Zoho settings")
+        print("\nHow to get Zoho App Password:")
+        print("  1. Go to Zoho Mail → Settings → Security")
+        print("  2. Scroll to 'App Passwords'")
+        print("  3. Generate new password")
+        print("  4. Update ZOHO_PASSWORD in .env file")
+        return None
+    except Exception as e:
+        print(f"\n❌ ERROR: {str(e)}")
+        print("\nCheck your:")
+        print("  1. ZOHO_EMAIL in .env")
+        print("  2. ZOHO_PASSWORD in .env")
+        print("  3. Internet connection")
+        return None
 
-    print("\n" + "="*60)
-    print("✅ TEST EMAIL SENT SUCCESSFULLY!")
-    print("="*60)
-    print(f"\n📬 Check your inbox: {TEST_EMAIL}")
-    print("\nWhat to check:")
-    print("  1. Did it arrive in INBOX or SPAM?")
-    print("  2. Does the formatting look good?")
-    print("  3. Does the sender name look professional?")
-    print("\nIf everything looks good, you're ready to go! 🚀")
-    print("\n" + "="*60 + "\n")
+    print(f"  ✅ Sent to {to_name} ({to_email})")
+    return message_id
 
-except smtplib.SMTPAuthenticationError:
-    print("\n❌ AUTHENTICATION FAILED")
-    print("\nCommon issues:")
-    print("  1. Wrong password - Use Zoho App Password, not regular password")
-    print("  2. SMTP not enabled in Zoho settings")
-    print("\nHow to get Zoho App Password:")
-    print("  1. Go to Zoho Mail → Settings → Security")
-    print("  2. Scroll to 'App Passwords'")
-    print("  3. Generate new password")
-    print("  4. Update ZOHO_PASSWORD in .env file")
-
-except Exception as e:
-    print(f"\n❌ ERROR: {str(e)}")
-    print("\nCheck your:")
-    print("  1. ZOHO_EMAIL in .env")
-    print("  2. ZOHO_PASSWORD in .env")
-    print("  3. Internet connection")
+# Call the function to send the test email
+send_test_email(
+    smtp_server=smtp_server,
+    smtp_port=smtp_port,
+    smtp_username=smtp_username,
+    smtp_password=smtp_password,
+    from_name=FROM_NAME,
+    from_email=email_address,
+    to_name=YOUR_NAME,
+    to_email=TEST_EMAIL,
+    subject=test_subject,
+    body=test_body
+)
