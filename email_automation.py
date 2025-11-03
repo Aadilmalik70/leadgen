@@ -27,6 +27,9 @@ class EmailAutomation:
         """Initialize email automation with Zeptomail credentials."""
         load_dotenv()
 
+        # Configurable batch size for sending emails
+        self.max_batch = int(os.getenv("EMAIL_BATCH_SIZE", "50"))
+
         # Supabase
         self.supabase: Client = create_client(
             os.getenv("SUPABASE_URL"),
@@ -160,18 +163,21 @@ class EmailAutomation:
             'id', sent_email_id
         ).execute()
 
-    def send_pending_emails(self, client_id: int, delay_seconds: int =5 , max_batch: int = 120):
+    def send_pending_emails(self, client_id: int, delay_seconds: int = 60, max_batch: int = None):
         """
         Send pending emails for a client with rate limiting.
 
         Args:
             client_id: Client ID
             delay_seconds: Delay between sends to avoid rate limiting (default: 60s)
-            max_batch: Maximum emails to send in this batch (default: 10)
+            max_batch: Maximum emails to send in this batch (default: self.max_batch)
         """
         print("\n" + "="*60)
         print("📧 EMAIL SENDING PROCESS")
         print("="*60 + "\n")
+
+        if max_batch is None:
+            max_batch = self.max_batch
 
         emails = self.fetch_pending_emails(client_id)
 
@@ -210,9 +216,9 @@ class EmailAutomation:
                 )
 
             # Delay between sends
-            # if idx < len(emails):
-            #     print(f"  ⏳ Waiting {delay_seconds}s before next email...")
-            #     time.sleep(delay_seconds)
+            if idx < len(emails):
+                print(f"  ⏳ Waiting {delay_seconds}s before next email...")
+                time.sleep(delay_seconds)
 
         print("\n" + "="*60)
         print("✅ EMAIL SENDING COMPLETE")
@@ -410,7 +416,7 @@ Best regards,
         print("="*60 + "\n")
 
         # Step 1: Send pending emails
-        self.send_pending_emails(client_id)
+        self.send_pending_emails(client_id, max_batch=self.max_batch)
 
         # Step 2: Check for replies
         self.check_for_replies(client_id)
