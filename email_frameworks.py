@@ -231,11 +231,25 @@ class EmailFrameworkManager:
         weights = [f['score'] for f in top_3]
         
         selected = random.choices(top_3, weights=weights, k=1)[0]
-        
+
         print(f"[FRAMEWORK] Selected: {selected['name']} (score: {selected['score']:.0f})")
         print(f"   Top candidates: {', '.join([f['name'] for f in top_3])}")
-        
-        return selected['framework']
+
+        # Generate selection reasoning
+        reasoning = self._generate_selection_reasoning(
+            selected,
+            top_3,
+            seniority,
+            department,
+            employee_count,
+            hook_data,
+            lead
+        )
+
+        return {
+            'framework': selected['framework'],
+            'selection_reasoning': reasoning
+        }
     
     def _score_seniority_fit(self, framework_name: str, seniority: str) -> float:
         """Score framework fit based on seniority level."""
@@ -349,7 +363,87 @@ class EmailFrameworkManager:
                 score += 20
         
         return score
-    
+
+    def _generate_selection_reasoning(
+        self,
+        selected: Dict,
+        top_3: List[Dict],
+        seniority: str,
+        department: str,
+        employee_count: int,
+        hook_data: Dict,
+        lead: Dict
+    ) -> Dict:
+        """
+        Generate human-readable reasoning for why this framework was selected.
+
+        Returns:
+            Dict with 'why_chosen' and 'top_scoring_factors'
+        """
+        framework_name = selected['name']
+        framework = selected['framework']
+        reasoning_parts = []
+
+        # Seniority-based reasoning
+        if 'c-level' in seniority or 'ceo' in seniority or 'founder' in seniority:
+            if framework_name == 'ultra_brief':
+                reasoning_parts.append("Ultra-brief format for C-level time constraints")
+            elif framework_name == 'direct_value':
+                reasoning_parts.append("Direct value proposition for executive decision-making")
+
+        elif 'vp' in seniority or 'director' in seniority:
+            if framework_name in ['problem_agitate', 'insight_first']:
+                reasoning_parts.append("Problem-focused approach for VP-level strategic thinking")
+            elif framework_name == 'data_driven':
+                reasoning_parts.append("Data-driven format for director-level analytical mindset")
+
+        elif 'manager' in seniority:
+            if framework_name in ['problem_agitate', 'data_driven']:
+                reasoning_parts.append("Tactical problem-solving focus for manager-level challenges")
+
+        # Department-based reasoning
+        if 'sales' in department or 'revenue' in department:
+            if framework_name in ['data_driven', 'before_after']:
+                reasoning_parts.append("Results-oriented messaging for sales leaders")
+
+        # Company size reasoning
+        if employee_count > 0:
+            if employee_count < 50 and framework_name in ['story_based', 'founder_story']:
+                reasoning_parts.append("Story-driven approach for early-stage company")
+            elif 50 <= employee_count < 200 and framework_name in ['problem_agitate', 'insight_first']:
+                reasoning_parts.append("Scaling challenges focus for growth-stage company")
+            elif employee_count >= 200 and framework_name in ['ultra_brief', 'data_driven']:
+                reasoning_parts.append("Efficiency-focused format for established company")
+
+        # Hook alignment reasoning
+        hook_tier = hook_data.get('tier', '')
+        hook_source = hook_data.get('source', '')
+
+        if hook_tier == 'tier_1' and hook_source == 'funding':
+            if framework_name in ['trend_timely', 'story_based']:
+                reasoning_parts.append("Timely framework capitalizes on funding momentum")
+
+        elif hook_source == 'hiring' and framework_name == 'problem_agitate':
+            reasoning_parts.append("Problem-agitate fits hiring/scaling pain points")
+
+        # Tone guidance
+        tone_guidance = f"Maintain {framework.tone_style} tone throughout"
+
+        # Build final reasoning
+        if not reasoning_parts:
+            reasoning_parts.append(f"{framework_name.replace('_', ' ').title()} framework best matches lead profile")
+
+        why_chosen = '; '.join(reasoning_parts[:3])  # Max 3 reasons
+
+        # Top scoring factors (alternatives considered)
+        alternatives = [f"{f['name'].replace('_', ' ').title()} (score: {f['score']:.0f})" for f in top_3[1:]]
+
+        return {
+            'why_chosen': why_chosen,
+            'tone_guidance': tone_guidance,
+            'alternatives_considered': alternatives
+        }
+
     def generate_email_from_framework(
         self,
         framework: EmailFramework,

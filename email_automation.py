@@ -4,6 +4,7 @@ Sends personalized emails via Zeptomail, tracks replies, and sends follow-ups.
 """
 
 import os
+import sys
 import time
 import smtplib
 import ssl
@@ -16,8 +17,12 @@ from dotenv import load_dotenv
 from supabase import create_client, Client
 from typing import List, Dict, Optional
 
+# Fix encoding for Windows console
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8')
+
 # Configuration
-CLIENT_ID_FOR_THIS_RUN = 1  # Change this to match your client ID
+CLIENT_ID_FOR_THIS_RUN = 2  # Change this to match your client ID (ProspectBot)
 
 
 class EmailAutomation:
@@ -70,23 +75,25 @@ class EmailAutomation:
         """
         print("📥 Fetching pending emails from database...")
 
-        response = self.supabase.table("sent_emails").select(
-            "*, leads!inner(id, name, email, company_name)"
+        response = self.supabase.table("emails").select(
+            "*, leads!inner(id, first_name, last_name, email, company_name)"
         ).eq("client_id", client_id).eq(
             "email_status", "pending"
         ).execute()
-
+        print(response,"response")
         emails = []
         for record in response.data:
             # Only include if lead has an email address
             if record['leads']['email']:
+                # Combine first_name and last_name
+                full_name = f"{record['leads']['first_name']} {record['leads']['last_name']}".strip()
                 emails.append({
                     'sent_email_id': record['id'],
                     'lead_id': record['lead_id'],
                     'subject': record['subject'],
                     'body': record['body'],
                     'to_email': record['leads']['email'],
-                    'to_name': record['leads']['name'],
+                    'to_name': full_name,
                     'company_name': record['leads']['company_name']
                 })
 
@@ -146,7 +153,7 @@ class EmailAutomation:
         Update email status in database.
 
         Args:
-            sent_email_id: ID of the sent_emails record
+            sent_email_id: ID of the emails record
             status: New status (sent, failed, etc.)
             message_id: Email Message-ID for tracking
         """
@@ -159,7 +166,7 @@ class EmailAutomation:
             if message_id:
                 update_data['message_id'] = message_id
 
-        self.supabase.table("sent_emails").update(update_data).eq(
+        self.supabase.table("emails").update(update_data).eq(
             'id', sent_email_id
         ).execute()
 
@@ -246,7 +253,7 @@ class EmailAutomation:
             mail.select('INBOX')
 
             # Get sent emails with message IDs
-            response = self.supabase.table("sent_emails").select(
+            response = self.supabase.table("emails").select(
                 "id, message_id, leads!inner(email)"
             ).eq("client_id", client_id).eq(
                 "email_status", "sent"
@@ -272,7 +279,7 @@ class EmailAutomation:
                     print(f"  ✅ Reply received from {lead_email}")
 
                     # Mark as replied
-                    self.supabase.table("sent_emails").update({
+                    self.supabase.table("emails").update({
                         'reply_received': True,
                         'reply_received_at': datetime.now().isoformat(),
                         'email_status': 'replied'
@@ -299,8 +306,8 @@ class EmailAutomation:
 
         cutoff_date = (datetime.now() - timedelta(days=days)).isoformat()
 
-        response = self.supabase.table("sent_emails").select(
-            "*, leads!inner(id, name, email, company_name)"
+        response = self.supabase.table("emails").select(
+            "*, leads!inner(id, first_name, last_name, email, company_name)"
         ).eq("client_id", client_id).eq(
             "email_status", "sent"
         ).eq("reply_received", False).eq(
@@ -310,12 +317,14 @@ class EmailAutomation:
         emails = []
         for record in response.data:
             if record['leads']['email']:
+                # Combine first_name and last_name
+                full_name = f"{record['leads']['first_name']} {record['leads']['last_name']}".strip()
                 emails.append({
                     'sent_email_id': record['id'],
                     'original_subject': record['subject'],
                     'original_body': record['body'],
                     'to_email': record['leads']['email'],
-                    'to_name': record['leads']['name'],
+                    'to_name': full_name,
                     'company_name': record['leads']['company_name'],
                     'sent_at': record['email_sent_at']
                 })
@@ -355,7 +364,7 @@ Best regards,
 
         if message_id:
             # Update database
-            self.supabase.table("sent_emails").update({
+            self.supabase.table("emails").update({
                 'follow_up_sent': True,
                 'follow_up_sent_at': datetime.now().isoformat()
             }).eq('id', email_data['sent_email_id']).execute()

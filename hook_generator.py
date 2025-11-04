@@ -580,3 +580,13 @@ if __name__ == "__main__":
         print(f"Source: {hook_result['source']}")
     else:
         print("No quality hook could be generated - skip this lead")
+
+
+def prioritize_hooks(hooks: list) -> list:
+    # Event-driven first: launch/hiring/changelog/funding, then infra mentions
+    def score(h):
+        t = (h or '').lower()
+        evt = any(k in t for k in ['launch','hiring','changelog','funding','press','announc'])
+        infra = any(k in t for k in ['spf','font api','dns'])
+        return (0 if evt else (2 if infra else 1), -len(t))
+    return sorted(hooks or [], key=score)

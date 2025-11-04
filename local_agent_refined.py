@@ -16,6 +16,47 @@ import asyncio
 import json
 import pandas as pd
 import re
+
+
+def _norm_domain(url: str) -> str:
+    if not url: return ""
+    url = url.strip().lower()
+    url = re.sub(r'^https?://', '', url)
+    url = url.replace('www.', '').strip('/')
+    return url
+
+def _score_web_research(insights: dict) -> dict:
+    from datetime import datetime, timezone
+    def freshness_weight(iso_date):
+        try:
+            d = datetime.fromisoformat(str(iso_date).replace('Z','+00:00'))
+            days = (datetime.now(timezone.utc) - d).days
+            if days <= 30: return 1.0
+            if days <= 90: return 0.7
+            return 0.3
+        except Exception:
+            return 0.4
+    w = {"site":0.28, "news":0.22, "careers":0.18, "linkedin":0.16, "github":0.08, "dns":0.08}
+    breakdown = {"site":0,"news":0,"careers":0,"linkedin":0,"github":0,"dns":0}
+    events = insights.get("recent_events", []) or []
+    for ev in events:
+        src = (ev or {}).get("source","site")
+        breakdown[src] = breakdown.get(src,0) + 10 * freshness_weight((ev or {}).get("date",""))
+    if (insights.get("hiring_signals",{}) or {}).get("open_roles_count",0) > 0:
+        breakdown["careers"] += 10
+    if insights.get("tech_signals"):
+        breakdown["dns"] += 8
+    if insights.get("headcount_trend"):
+        breakdown["linkedin"] += 8
+    if (insights.get("content_signals",{}) or {}).get("cadence_per_30d",0) > 0:
+        breakdown["site"] += 6
+    score = 0
+    for src,val in breakdown.items():
+        score += w.get(src,0) * val
+    insights["confidence_breakdown"] = breakdown
+    insights["research_confidence"] = int(min(100, round(score)))
+    return insights
+
 from dotenv import load_dotenv
 from supabase import create_client, Client
 from langchain_openai import ChatOpenAI
@@ -25,7 +66,8 @@ from typing import Dict, List, Optional
 from hook_generator import HookGenerator
 from email_frameworks import EmailFrameworkManager
 from case_study_library import CaseStudyLibrary
-from enhanced_scraper import EnhancedWebScraper
+from advanced_adapter import AdvancedScraperAdapter
+from personalization_context_builder import PersonalizationContextBuilder
 
 # Load environment variables
 load_dotenv()
@@ -38,6 +80,10 @@ BATCH_SIZE = 5
 # Supabase connection
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
+
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise RuntimeError("Supabase URL/KEY missing. Set SUPABASE_URL and SUPABASE_SERVICE_KEY in environment variables.")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 
@@ -168,6 +214,27 @@ def categorize_lead(lead: Dict, apollo_insights: Dict) -> str:
     return "General"
 
 
+def format_events(evts: list) -> str:
+    out = []
+    try:
+        evts_sorted = sorted(evts or [], key=lambda e: (e or {}).get('date',''), reverse=True)[:2]
+        for ev in evts_sorted:
+            date = (ev or {}).get('date','?')
+            etype = ((ev or {}).get('type','event') or 'event').title()
+            title = (ev or {}).get('title','')
+            out.append(f"- [{date}] {etype}: {title}")
+    except Exception:
+        pass
+    return "\n".join(out) if out else "- (no high-signal events)"
+
+PAIN_MAP = {
+  'Executive': {'pain':'context switching & pipeline visibility', 'win':'more founder time + forecastable top-of-funnel'},
+  'Sales': {'pain':'prospecting bandwidth & pre-qualification', 'win':'more meetings from same sends'},
+  'Marketing': {'pain':'research depth for ABM lists', 'win':'richer, signal-based personalization'},
+  'Tech': {'pain':'demos with wrong ICP wasting cycles', 'win':'fewer low-fit calls via pre-qual'},
+  'Operations': {'pain':'manual, brittle workflows', 'win':'stable pipeline ops'}
+}
+
 class LeadGenerationAgent:
     """
     Main agent class with integrated enhancement modules.
@@ -184,7 +251,7 @@ class LeadGenerationAgent:
         
         # Initialize enhancement modules
         print("[INIT] Initializing enhancement modules...")
-        self.enhanced_scraper = EnhancedWebScraper(timeout=10, max_retries=2)
+        self.enhanced_scraper = AdvancedScraperAdapter()
         self.hook_generator = HookGenerator()
         self.framework_manager = EmailFrameworkManager()
         self.case_study_library = CaseStudyLibrary()
@@ -238,84 +305,127 @@ class LeadGenerationAgent:
     
     async def generate_email(self, client_config: Dict, lead: Dict, research_data: Dict) -> Optional[Dict]:
         """
-        Generate email using integrated modules and LLM.
+        Generate email using integrated modules, PersonalizationContext, and LLM.
+        Enhanced with rich context building for deep personalization.
         """
         try:
             # Get prepared components from lead dict
             hook = lead.get('_hook', {})
-            framework = lead.get('_framework')
-            case_study_text = lead.get('_case_study_text', '')
+            framework_selection = lead.get('_framework')  # Now a dict with framework + reasoning
+            case_study_match = lead.get('_case_study_match')  # Now full match object
             apollo_insights = lead.get('_apollo_insights', {})
             web_insights = lead.get('_web_insights', {})
-            
-            if not hook or not framework:
+
+            if not hook or not framework_selection:
                 print("❌ Missing required components (hook or framework)")
                 return None
-            
-            # Build context for LLM
+
+            # Extract framework from selection dict (new structure)
+            framework = framework_selection.get('framework') if isinstance(framework_selection, dict) else framework_selection
+
+            # Build PersonalizationContext using all research data
+            print("[STEP 6.1/7] Building PersonalizationContext...")
+            context_builder = PersonalizationContextBuilder()
+            context = context_builder.build_context(
+                lead=lead,
+                apollo_insights=apollo_insights,
+                web_insights=web_insights,
+                hook_result=hook,
+                framework_selection=framework_selection if isinstance(framework_selection, dict) else {'framework': framework_selection, 'selection_reasoning': {}},
+                case_study_match=case_study_match
+            )
+
+            # Build basic lead info
             first_name = str(lead.get("first_name", "")).strip()
             company_name = str(lead.get("company_name", "")).strip()
             title = str(lead.get("title", "")).strip()
-            industry = apollo_insights.get('firmographic_context', {}).get('industry', '')
-            employee_count = apollo_insights.get('growth_signals', {}).get('employee_count', 0)
-            
-            # Format web insights for prompt
-            recent_events_text = ""
-            if web_insights.get('recent_events'):
-                for event in web_insights['recent_events'][:2]:  # Top 2 events
-                    recent_events_text += f"- {event.get('type')}: {event.get('title')}\n"
-            
-            hiring_text = ""
-            if web_insights.get('hiring_signals', {}).get('open_roles_count', 0) > 0:
-                hiring_text = f"Currently hiring ({web_insights['hiring_signals']['open_roles_count']} open roles)"
-            
-            # Build LLM prompt
-            prompt = f"""You are writing a highly personalized B2B sales email for ProspectBot.
+
+            # Build enhanced LLM prompt with PersonalizationContext
+            prompt = f"""You are writing a highly personalized B2B sales email for ProspectBot, an autonomous AI agent.
 
 CRITICAL REQUIREMENTS:
-1. Every email must be UNIQUE - no template phrases
+1. Every email must be UNIQUE - no template phrases whatsoever
 2. Follow the {framework.name} structure: {' → '.join(framework.structure)}
 3. Keep tone: {framework.tone_style}
 4. Target length: ~{framework.avg_word_count} words
-5. NO phrases like "I'm reaching out", "I wanted to", "I hope this email finds you well"
-6. NO generic statements - every sentence must be specific to this lead
-7. Use the hook naturally - don't just repeat it verbatim
+5. Use ALL context sections below for deep personalization
+6. NO phrases like "I'm reaching out", "I wanted to", "I hope this email finds you well"
+7. Make EVERY sentence prove you researched them specifically
 
-HOOK (Use this to open - Tier: {hook['tier']}, Score: {hook['score']}/100):
+═══════════════════════════════════════════
+PRIMARY HOOK (Tier: {hook['tier']}, Score: {hook['score']}/100)
+Source: {hook.get('source', 'research')} | Signals: {', '.join(hook.get('signals_used', [])[:3])}
+───────────────────────────────────────────
 {hook['text']}
+═══════════════════════════════════════════
 
-FRAMEWORK: {framework.name}
-Style: {framework.description}
-Flow example: {framework.example_flow}
+COMPANY INTELLIGENCE:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Current Stage: {context['company_narrative']['current_stage']}
+Growth Trajectory: {context['company_narrative']['growth_trajectory']}
+Strategic Focus: {context['company_narrative']['strategic_focus']}
+Maturity Level: {context['company_narrative']['maturity_level']}
 
-LEAD CONTEXT:
-- Name: {first_name} at {company_name}
-- Role: {title}
-- Industry: {industry}
-- Size: {employee_count} employees
+TIMING & URGENCY (Why NOW matters):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Primary Trigger: {context['timing_signals']['primary_trigger']}
+Why Now: {context['timing_signals']['why_now_matters']}
+Urgency Indicators:
+{chr(10).join(['  • ' + ind for ind in context['timing_signals']['urgency_indicators']])}
 
-RECENT INSIGHTS:
-{recent_events_text}
-{hiring_text}
+LIKELY CHALLENGES (Show you understand their world):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{chr(10).join(['  • ' + pain for pain in context['pain_indicators']['likely_challenges']])}
+Based on: {', '.join(context['pain_indicators']['data_sources'])}
 
-VALUE PROPOSITION (Customize to their situation):
-ProspectBot is an AI agent that handles personalized research and outreach automation, 
-allowing teams to focus on closing deals rather than prospecting.
+CREDIBILITY BUILDERS (Prove you did homework):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{chr(10).join(['  • ' + cred for cred in context['credibility_builders']['show_understanding']])}
 
-PROOF (Use this case study - customize presentation):
-{case_study_text}
+Industry Benchmark:
+{context['credibility_builders']['relevant_benchmarks']}
 
-WRITE THE EMAIL:
-- Start with the hook (integrate it naturally, don't just state it)
-- Follow {framework.name} structure precisely
-- Make every sentence specific and relevant
-- Include the case study proof
-- End with clear, casual CTA
-- Keep it conversational and authentic
-- NO marketing jargon or spam words
+SECONDARY PERSONALIZATION HOOKS (Weave throughout):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{chr(10).join(['  • ' + hook for hook in context['secondary_hooks'][:3]])}
 
-Subject line: Create a unique subject under 50 characters. DO NOT use "AI Agent", "ProspectBot", or "Outreach". 
-Be specific and personalized.
+FRAMEWORK GUIDANCE:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Chosen: {context['framework_reasoning']['framework_chosen']}
+Why: {context['framework_reasoning']['why_chosen']}
+Tone: {context['framework_reasoning']['tone_guidance']}
+Structure: {' → '.join(framework.structure)}
+
+PROOF - CASE STUDY:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Relevance: {context['case_study_relevance']['why_this_matches']}
+Specific Parallels: {', '.join(context['case_study_relevance']['specific_parallels'])}
+
+{case_study_match.get('case_study_text', '') if case_study_match else 'Similar companies see 3-5x improvement in SDR productivity'}
+
+VALUE PROPOSITION (AI Agent Focus):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ProspectBot is an autonomous AI agent that handles end-to-end prospecting:
+• Researches every lead (web scraping, company news, hiring signals)
+• Generates personalized hooks and email copy
+• Maintains conversation quality at scale
+• Frees your team to focus on closing deals, not research
+
+INSTRUCTIONS:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. Start with primary hook - weave it naturally using source context
+2. Follow {framework.name} structure precisely ({' → '.join(framework.structure)})
+3. Integrate 2-3 secondary hooks throughout the body to maintain specificity
+4. Reference specific company context to demonstrate deep research
+5. Connect their likely challenges to AI agent automation solution
+6. Use credibility builders to prove you did homework
+7. Include case study and explain WHY it's relevant to their situation
+8. Emphasize AI agent = quality research at scale (solves their exact problem)
+9. Maintain {framework.tone_style} tone throughout
+10. End with clear, casual CTA appropriate for {framework.tone_style}
+
+Subject line: Create unique subject under 50 characters. DO NOT use "AI Agent", "ProspectBot".
+Be ultra-specific to their situation using company intelligence above.
 
 Format:
 Subject: [subject line]
@@ -391,6 +501,7 @@ ProspectBot (Autonomous Sales Agent)
                 ""
             )
             company_website = str(company_website).strip()
+            company_website = _norm_domain(company_website)
 
             # Prepare lead data
             lead_data = {
@@ -415,12 +526,12 @@ ProspectBot (Autonomous Sales Agent)
             
             # Insert lead
             lead_response = self.supabase.table("leads").insert(lead_data).execute()
-            
-            if not lead_response.data:
+
+            if not lead_response.data or len(lead_response.data) == 0:
                 print(f"⚠️ Failed to insert lead")
                 return False
-            
-            lead_id = lead_response.data[0]['id']
+
+            lead_id = lead_response.data[0]["id"]
             
             # Insert email if generated
             if email and status == "processed":
@@ -434,7 +545,7 @@ ProspectBot (Autonomous Sales Agent)
                     "framework_used": email.get('framework_used'),
                     "hook_tier": email.get('hook_tier'),
                     "hook_score": email.get('hook_score'),
-                    'hook_source': email.get('source'),
+                    'hook_source': (lead.get('_hook', {}) or {}).get('source'),
                     "research_confidence": email.get('research_confidence', 0)
                 }
                 
@@ -481,7 +592,7 @@ ProspectBot (Autonomous Sales Agent)
             # === STEP 3: Web Research ===
             print(f"\n[STEP 2/7] Researching company website...")
             web_insights = await self.research_lead(lead)
-            print(f"✅ Research confidence: {web_insights}%")
+            print(f" Research : {web_insights}%")
             print(f"   Events found: {len(web_insights.get('recent_events', []))}")
             print(f"   Hiring signals: {web_insights.get('hiring_signals', {}).get('open_roles_count', 0)} open roles")
             
@@ -501,15 +612,18 @@ ProspectBot (Autonomous Sales Agent)
             
             # === STEP 5: Select Email Framework ===
             print(f"\n[STEP 4/7] Selecting email framework...")
-            framework = self.framework_manager.select_framework(
+            framework_selection = self.framework_manager.select_framework(
                 lead=lead,
                 apollo_insights=apollo_insights,
                 web_insights=web_insights,
                 hook_data=hook_result
             )
+            # Extract framework from selection dict (now returns dict with framework + reasoning)
+            framework = framework_selection['framework']
             print(f"✅ Framework: {framework.name}")
             print(f"   Style: {framework.tone_style}")
             print(f"   Target length: {framework.avg_word_count} words")
+            print(f"   Selection reasoning: {framework_selection['selection_reasoning']['why_chosen'][:60]}...")
             
             # === STEP 6: Match Case Study ===
             print(f"\n[STEP 5/7] Matching case study...")
@@ -519,28 +633,40 @@ ProspectBot (Autonomous Sales Agent)
                 web_insights=web_insights,
                 top_n=3
             )
-            
+
             if not matched_studies:
                 print("⚠️ No relevant case studies found - using default")
-                case_study_text = "I've helped similar companies improve their outbound results through targeted, personalized outreach."
+                case_study_match = {
+                    'case_study_text': "I've helped similar companies improve their outbound results through targeted, personalized outreach.",
+                    'relevance_score': 50,
+                    'match_reasons': ['Similar company profile']
+                }
             else:
                 best_match = matched_studies[0]
                 case_study = best_match['case_study']
                 print(f"✅ Case study: {case_study.id}")
                 print(f"   Relevance: {best_match['relevance_score']}/100")
                 print(f"   Reasons: {', '.join(best_match['match_reasons'][:2])}")
-                
+
                 # Format case study (rotate through styles for variety)
                 import random
                 format_style = random.choice(['default', 'metric_focused', 'problem_solution', 'minimal'])
                 case_study_text = self.case_study_library.format_case_study(case_study, format_style)
-            
+
+                # Store full match object with formatted text
+                case_study_match = {
+                    'case_study_text': case_study_text,
+                    'relevance_score': best_match['relevance_score'],
+                    'match_reasons': best_match['match_reasons'],
+                    'case_study_id': case_study.id
+                }
+
             # === STEP 7: Store Data in Lead Dict ===
             lead['_apollo_insights'] = apollo_insights
             lead['_web_insights'] = web_insights
             lead['_hook'] = hook_result
-            lead['_framework'] = framework
-            lead['_case_study_text'] = case_study_text
+            lead['_framework'] = framework_selection  # Store full selection dict (framework + reasoning)
+            lead['_case_study_match'] = case_study_match  # Store full match object
             
             # === STEP 8: Generate Email ===
             print(f"\n[STEP 6/7] Generating email...")
@@ -591,7 +717,7 @@ ProspectBot (Autonomous Sales Agent)
         print("[DEDUPE] Fetching existing leads...")
         try:
             response = self.supabase.table("leads").select("company_website").eq("client_id", client_id).execute()
-            existing_leads_set = {lead['company_website'] for lead in response.data}
+            existing_leads_set = {_norm_domain(lead['company_website']) for lead in response.data}
             print(f"✅ Found {len(existing_leads_set)} existing leads in database\n")
         except Exception as e:
             print(f"⚠️ Could not fetch existing leads: {str(e)}")
@@ -617,7 +743,7 @@ ProspectBot (Autonomous Sales Agent)
             )
             return str(website).strip()
 
-        leads_to_process = [lead for lead in leads if get_website(lead) not in existing_leads_set]
+        leads_to_process = [lead for lead in leads if _norm_domain(get_website(lead)) not in existing_leads_set]
         
         if len(leads_to_process) < len(leads):
             print(f"⏭️ Skipping {len(leads) - len(leads_to_process)} duplicate leads\n")
